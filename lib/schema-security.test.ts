@@ -8,40 +8,28 @@ function readProjectFile(relativePath: string): string {
 }
 
 describe('schema security regression', () => {
-  const baseSchema = readProjectFile('supabase-schema.sql')
-  const migration = readProjectFile('docs/migrations/2026-04-01-v2_1-auth-rbac-sharing.sql')
-  const combined = `${baseSchema}\n${migration}`
+  const baseSchema = readProjectFile('neon-schema.sql')
 
-  it('does not contain permissive FOR ALL USING (true) policies', () => {
-    expect(combined).not.toMatch(/FOR\s+ALL\s+USING\s*\(\s*true\s*\)/i)
+  it('uses Clerk-compatible identity keys (text user ids, no auth.users dependency)', () => {
+    expect(baseSchema).toMatch(/CREATE TABLE IF NOT EXISTS profiles\s*\(\s*id TEXT PRIMARY KEY/i)
+    expect(baseSchema).not.toMatch(/auth\.users/i)
   })
 
-  it('enables RLS on critical tables', () => {
-    const criticalTables = [
-      'profiles',
-      'workspaces',
-      'workspace_members',
-      'saved_prompts',
-      'prompt_permissions',
-      'prompt_share_links',
-      'audit_events',
-      'legacy_user_mappings',
-    ]
-
-    for (const table of criticalTables) {
-      expect(baseSchema).toMatch(new RegExp(`ALTER TABLE\\s+${table}\\s+ENABLE ROW LEVEL SECURITY`, 'i'))
-    }
+  it('keeps strict sharing uniqueness and visibility constraints', () => {
+    expect(baseSchema).toContain("visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'workspace', 'unlisted_link'))")
+    expect(baseSchema).toContain('CREATE UNIQUE INDEX IF NOT EXISTS idx_prompt_permissions_active_user')
+    expect(baseSchema).toContain('CREATE UNIQUE INDEX IF NOT EXISTS idx_prompt_permissions_active_workspace')
+    expect(baseSchema).toContain('token TEXT NOT NULL UNIQUE')
   })
 
-  it('has strict prompt access policies and helper functions', () => {
-    expect(baseSchema).toContain('CREATE OR REPLACE FUNCTION can_user_edit_prompt')
-    expect(baseSchema).toContain('CREATE POLICY prompts_select_accessible')
-    expect(baseSchema).toContain('CREATE POLICY prompt_permissions_insert_editors')
-    expect(baseSchema).toContain('CREATE POLICY prompt_share_links_insert_editors')
-  })
-
-  it('tracks ownership with auth users UUIDs', () => {
-    expect(baseSchema).toMatch(/owner_user_id UUID NOT NULL REFERENCES auth\.users\(id\)/)
+  it('tracks ownership with workspace + owner invariants', () => {
+    expect(baseSchema).toMatch(/owner_user_id TEXT NOT NULL REFERENCES profiles\(id\)/)
     expect(baseSchema).toMatch(/workspace_id UUID NOT NULL REFERENCES workspaces\(id\)/)
+    expect(baseSchema).toContain('deleted_at TIMESTAMPTZ')
+  })
+
+  it('keeps audit trail with redaction-ready metadata field', () => {
+    expect(baseSchema).toContain('CREATE TABLE IF NOT EXISTS audit_events')
+    expect(baseSchema).toContain("metadata JSONB NOT NULL DEFAULT '{}'")
   })
 })

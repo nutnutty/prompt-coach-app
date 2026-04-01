@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next'
+import { ClerkProvider } from '@clerk/nextjs'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -32,23 +33,21 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="th" suppressHydrationWarning>
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-      </head>
-      <body className="min-h-screen relative overflow-x-hidden">
-        {/* Liquid Background */}
-        <div className="liquid-bg" aria-hidden="true">
-          <div className="liquid-blob blob-1" />
-          <div className="liquid-blob blob-2" />
-          <div className="liquid-blob blob-3" />
-        </div>
-        {/* Content */}
-        <div className="relative z-10">
-          {children}
-        </div>
-      </body>
-    </html>
+    <ClerkProvider>
+      <html lang="th" suppressHydrationWarning>
+        <head>
+          <link rel="preconnect" href="https://fonts.googleapis.com" />
+          <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        </head>
+        <body className="min-h-screen relative overflow-x-hidden">
+          <div className="liquid-bg" aria-hidden="true">
+            <div className="liquid-blob blob-1" />
+            <div className="liquid-blob blob-2" />
+            <div className="liquid-blob blob-3" />
+          </div>
+          <div className="relative z-10">{children}</div>
+        </body>
+      </html>
+    </ClerkProvider>
   )
 }

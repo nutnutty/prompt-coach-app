@@ -1,14 +1,13 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Session } from '@supabase/supabase-js'
+import { SignInButton, UserButton, useAuth, useUser } from '@clerk/nextjs'
 import {
   BookOpen,
   Calculator,
   Copy,
   History,
   Link as LinkIcon,
-  LogOut,
   RefreshCw,
   Search,
   Settings2,
@@ -22,9 +21,8 @@ import {
   PromptVisibility,
   SavedPrompt,
   Workspace,
-  isSupabaseConfigured,
-  supabase,
-} from '@/lib/supabase'
+} from '@/lib/db-types'
+import { isClerkConfigured } from '@/lib/clerk'
 import {
   AnalysisResult,
   MODEL_CATALOG,
@@ -88,18 +86,17 @@ function publicShareUrl(token: string): string {
 }
 
 export default function Home() {
+  const { isLoaded, userId } = useAuth()
+  const { user } = useUser()
+
   const [activeTab, setActiveTab] = useState<AppTab>('calculator')
   const [locale, setLocale] = useState<Locale>('th')
-  const [session, setSession] = useState<Session | null>(null)
-  const [authLoading, setAuthLoading] = useState(true)
-  const [email, setEmail] = useState('')
   const [authMessage, setAuthMessage] = useState('')
   const [workspaces, setWorkspaces] = useState<Array<Workspace & { role: string }>>([])
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState('')
   const [newWorkspaceName, setNewWorkspaceName] = useState('')
   const [isBootstrapping, setIsBootstrapping] = useState(false)
 
-  // Calculator state
   const [inputPrompt, setInputPrompt] = useState('')
   const [outputTokens, setOutputTokens] = useState(500)
   const [selectedProvider, setSelectedProvider] = useState<ProviderType>('anthropic')
@@ -110,13 +107,11 @@ export default function Home() {
   const [useCaching, setUseCaching] = useState(false)
   const [useBatch, setUseBatch] = useState(false)
 
-  // Analyzer state
   const [analyzeText, setAnalyzeText] = useState('')
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
   const [promptTitle, setPromptTitle] = useState('')
   const [saveStatus, setSaveStatus] = useState('')
 
-  // Studio state
   const [studioProvider, setStudioProvider] = useState<Provider>('openai')
   const [studioIntent, setStudioIntent] = useState('')
   const [studioContext, setStudioContext] = useState('')
@@ -126,14 +121,12 @@ export default function Home() {
   const [studioResult, setStudioResult] = useState('')
   const [studioValidation, setStudioValidation] = useState<{ passed: boolean; failures: string[] } | null>(null)
 
-  // Prompt lists
   const [prompts, setPrompts] = useState<SavedPrompt[]>([])
   const [teamPrompts, setTeamPrompts] = useState<SavedPrompt[]>([])
   const [sharedPrompts, setSharedPrompts] = useState<SavedPrompt[]>([])
   const [libraryItems, setLibraryItems] = useState<PromptLibraryItem[]>([])
   const [listLoading, setListLoading] = useState(false)
 
-  // Sharing state
   const [sharingPrompt, setSharingPrompt] = useState<SavedPrompt | null>(null)
   const [shareVisibility, setShareVisibility] = useState<PromptVisibility>('private')
   const [sharePermission, setSharePermission] = useState<'view' | 'comment' | 'edit'>('view')
@@ -141,7 +134,6 @@ export default function Home() {
   const [generatedLink, setGeneratedLink] = useState('')
   const [shareLinks, setShareLinks] = useState<PromptShareLink[]>([])
 
-  // Admin tools state
   const [adminActionStatus, setAdminActionStatus] = useState('')
   const [recentlyDeletedPromptId, setRecentlyDeletedPromptId] = useState('')
   const [recentlyDeletedPromptTitle, setRecentlyDeletedPromptTitle] = useState('')
@@ -164,9 +156,7 @@ export default function Home() {
   }, [])
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('prompt-coach-locale', locale)
-    }
+    if (typeof window !== 'undefined') localStorage.setItem('prompt-coach-locale', locale)
   }, [locale])
 
   useEffect(() => {
@@ -181,181 +171,95 @@ export default function Home() {
     }
   }, [selectedProvider, selectedModel])
 
-  const bootstrapAuthSession = useCallback(
-    async (currentSession: Session | null) => {
-      if (!FEATURE_FLAGS.authRequired || !currentSession) return
-      if (!isSupabaseConfigured) return
-
-      setIsBootstrapping(true)
-      try {
-        const response = await fetch('/api/auth/callback', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${currentSession.access_token}`,
-          },
-          body: JSON.stringify({
-            legacyUserId: getLegacyUserId(),
-            locale,
-          }),
-        })
-
-        const json = await response.json()
-        if (!response.ok) {
-          setAuthMessage(json.error || 'Bootstrap failed')
-          return
-        }
-
-        const loadedWorkspaces = (json.workspaces || []) as Array<Workspace & { role: string }>
-        setWorkspaces(loadedWorkspaces)
-
-        const fromStorage = typeof window !== 'undefined' ? localStorage.getItem('prompt-coach-workspace-id') : ''
-        const selected =
-          loadedWorkspaces.find(w => w.id === fromStorage)?.id ||
-          json.defaultWorkspaceId ||
-          loadedWorkspaces[0]?.id ||
-          ''
-
-        if (selected) {
-          setSelectedWorkspaceId(selected)
-          if (typeof window !== 'undefined') localStorage.setItem('prompt-coach-workspace-id', selected)
-        }
-      } finally {
-        setIsBootstrapping(false)
-      }
-    },
-    [locale]
-  )
-
-  useEffect(() => {
-    if (!isSupabaseConfigured) {
-      setAuthLoading(false)
-      return
-    }
-
-    let isMounted = true
-
-    supabase.auth.getSession().then(({ data }) => {
-      if (!isMounted) return
-      setSession(data.session || null)
-      setAuthLoading(false)
+  const authFetch = useCallback(async (url: string, init: RequestInit = {}) => {
+    const response = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...(init.headers || {}),
+      },
     })
-
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession)
-      setAuthMessage('')
-      if (!nextSession) {
-        setWorkspaces([])
-        setSelectedWorkspaceId('')
-      }
-    })
-
-    return () => {
-      isMounted = false
-      listener.subscription.unsubscribe()
-    }
+    const json = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(json.error || 'Request failed')
+    return json
   }, [])
 
-  useEffect(() => {
-    if (!session) return
-    bootstrapAuthSession(session)
-  }, [session, bootstrapAuthSession])
+  const bootstrapAuthSession = useCallback(async () => {
+    if (!FEATURE_FLAGS.authRequired || !userId) return
+    setIsBootstrapping(true)
+    try {
+      const response = await authFetch('/api/auth/callback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          legacyUserId: getLegacyUserId(),
+          locale,
+        }),
+      })
 
-  const authFetch = useCallback(
-    async (url: string, init: RequestInit = {}) => {
-      if (!session?.access_token) throw new Error('Unauthorized')
-      const headers = {
-        ...(init.headers || {}),
-        Authorization: `Bearer ${session.access_token}`,
+      const loadedWorkspaces = (response.workspaces || []) as Array<Workspace & { role: string }>
+      setWorkspaces(loadedWorkspaces)
+
+      const fromStorage = typeof window !== 'undefined' ? localStorage.getItem('prompt-coach-workspace-id') : ''
+      const selected =
+        loadedWorkspaces.find(w => w.id === fromStorage)?.id ||
+        response.defaultWorkspaceId ||
+        loadedWorkspaces[0]?.id ||
+        ''
+
+      if (selected) {
+        setSelectedWorkspaceId(selected)
+        if (typeof window !== 'undefined') localStorage.setItem('prompt-coach-workspace-id', selected)
       }
-      const response = await fetch(url, { ...init, headers })
-      const json = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(json.error || 'Request failed')
-      return json
-    },
-    [session]
-  )
+    } catch (error) {
+      setAuthMessage(error instanceof Error ? error.message : 'Bootstrap failed')
+    } finally {
+      setIsBootstrapping(false)
+    }
+  }, [authFetch, locale, userId])
+
+  useEffect(() => {
+    if (!userId) return
+    bootstrapAuthSession()
+  }, [userId, bootstrapAuthSession])
 
   const loadPrompts = useCallback(async () => {
-    if (!session || !selectedWorkspaceId) return
+    if (!userId || !selectedWorkspaceId) return
     setListLoading(true)
-
-    const { data, error } = await supabase
-      .from('saved_prompts')
-      .select('*')
-      .eq('workspace_id', selectedWorkspaceId)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false })
-      .limit(100)
-
-    if (!error) setPrompts((data as SavedPrompt[]) || [])
-
-    setListLoading(false)
-  }, [session, selectedWorkspaceId])
+    try {
+      const result = await authFetch(`/api/prompts?scope=mine&workspaceId=${encodeURIComponent(selectedWorkspaceId)}`)
+      setPrompts((result.prompts || []) as SavedPrompt[])
+    } finally {
+      setListLoading(false)
+    }
+  }, [authFetch, selectedWorkspaceId, userId])
 
   const loadTeamPrompts = useCallback(async () => {
-    if (!session || !selectedWorkspaceId) return
-
-    const { data, error } = await supabase
-      .from('saved_prompts')
-      .select('*')
-      .eq('workspace_id', selectedWorkspaceId)
-      .eq('visibility', 'workspace')
-      .is('deleted_at', null)
-      .neq('owner_user_id', session.user.id)
-      .order('created_at', { ascending: false })
-      .limit(100)
-
-    if (!error) setTeamPrompts((data as SavedPrompt[]) || [])
-  }, [session, selectedWorkspaceId])
+    if (!userId || !selectedWorkspaceId) return
+    const result = await authFetch(`/api/prompts?scope=team&workspaceId=${encodeURIComponent(selectedWorkspaceId)}`)
+    setTeamPrompts((result.prompts || []) as SavedPrompt[])
+  }, [authFetch, selectedWorkspaceId, userId])
 
   const loadSharedWithMe = useCallback(async () => {
-    if (!session) return
-
-    const permissionRows = await supabase
-      .from('prompt_permissions')
-      .select('prompt_id')
-      .eq('subject_type', 'user')
-      .eq('subject_user_id', session.user.id)
-      .is('revoked_at', null)
-
-    const ids = (permissionRows.data || []).map((row: any) => row.prompt_id)
-    if (ids.length === 0) {
-      setSharedPrompts([])
-      return
-    }
-
-    const { data, error } = await supabase
-      .from('saved_prompts')
-      .select('*')
-      .in('id', ids)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false })
-
-    if (!error) setSharedPrompts((data as SavedPrompt[]) || [])
-  }, [session])
+    if (!userId) return
+    const result = await authFetch('/api/prompts?scope=shared')
+    setSharedPrompts((result.prompts || []) as SavedPrompt[])
+  }, [authFetch, userId])
 
   const loadLibrary = useCallback(async () => {
-    if (!FEATURE_FLAGS.externalLibrary || !session) return
-
-    const { data, error } = await supabase
-      .from('prompt_library_items')
-      .select('id, title, prompt_text, type, for_devs, contributor, language, source_url, license, moderation_status, last_verified_at')
-      .eq('moderation_status', 'safe')
-      .order('updated_at', { ascending: false })
-      .limit(300)
-
-    if (!error) setLibraryItems((data as PromptLibraryItem[]) || [])
-  }, [session])
+    if (!FEATURE_FLAGS.externalLibrary || !userId) return
+    const result = await authFetch('/api/library')
+    setLibraryItems((result.items || []) as PromptLibraryItem[])
+  }, [authFetch, userId])
 
   useEffect(() => {
-    if (!session || !selectedWorkspaceId) return
+    if (!userId || !selectedWorkspaceId) return
     localStorage.setItem('prompt-coach-workspace-id', selectedWorkspaceId)
     loadPrompts()
     loadTeamPrompts()
     loadSharedWithMe()
     loadLibrary()
-  }, [session, selectedWorkspaceId, loadPrompts, loadTeamPrompts, loadSharedWithMe, loadLibrary])
+  }, [userId, selectedWorkspaceId, loadPrompts, loadTeamPrompts, loadSharedWithMe, loadLibrary])
 
   const inputTokens = estimateTokens(inputPrompt)
   const cost = calculateCost(
@@ -368,84 +272,55 @@ export default function Home() {
     { caching: useCaching, batch: useBatch, requestCount }
   )
 
-  const handleSendMagicLink = async () => {
-    if (!email.trim()) return
-    const { error } = await supabase.auth.signInWithOtp({
-      email: email.trim(),
-      options: {
-        emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
-      },
-    })
-    setAuthMessage(error ? error.message : 'Magic link sent. Please check your email.')
-  }
-
-  const handleGoogleSignIn = async () => {
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
-      },
-    })
-    if (error) setAuthMessage(error.message)
-  }
-
-  const handleSignOut = async () => {
-    await supabase.auth.signOut()
-    setSession(null)
-  }
-
   const handleAnalyze = () => {
     if (!analyzeText.trim()) return
     setAnalysis(analyzePrompt(analyzeText))
   }
 
   const handleSavePrompt = async () => {
-    if (!session || !selectedWorkspaceId || !analyzeText.trim()) return
+    if (!userId || !selectedWorkspaceId || !analyzeText.trim()) return
 
     const result = analysis || analyzePrompt(analyzeText)
-    const { error } = await supabase.from('saved_prompts').insert({
-      user_id: getLegacyUserId(),
-      owner_user_id: session.user.id,
-      workspace_id: selectedWorkspaceId,
-      title: promptTitle || 'Untitled',
-      original_prompt: analyzeText,
-      improved_prompt: result.improvedPrompt,
-      prep_score: result.scores.total,
-      model: `${selectedProvider}:${selectedModel}`,
-      input_tokens: estimateTokens(analyzeText),
-      output_tokens: outputTokens,
-      estimated_cost: cost.totalCost,
-      warnings: result.warnings,
-      suggestions: result.suggestions,
-      visibility: 'private',
-      created_by: session.user.id,
-      updated_by: session.user.id,
-    })
-
-    if (error) {
-      setSaveStatus(error.message)
-      return
+    try {
+      await authFetch('/api/prompts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: getLegacyUserId(),
+          owner_user_id: userId,
+          workspace_id: selectedWorkspaceId,
+          title: promptTitle || 'Untitled',
+          original_prompt: analyzeText,
+          improved_prompt: result.improvedPrompt,
+          prep_score: result.scores.total,
+          model: `${selectedProvider}:${selectedModel}`,
+          input_tokens: estimateTokens(analyzeText),
+          output_tokens: outputTokens,
+          estimated_cost: cost.totalCost,
+          warnings: result.warnings,
+          suggestions: result.suggestions,
+          visibility: 'private',
+        }),
+      })
+      setSaveStatus(t(locale, 'success'))
+      setPromptTitle('')
+      loadPrompts()
+    } catch (error) {
+      setSaveStatus(error instanceof Error ? error.message : t(locale, 'failed'))
     }
-
-    setSaveStatus(t(locale, 'success'))
-    setPromptTitle('')
-    loadPrompts()
   }
 
   const handleDeletePrompt = async (promptId: string, promptTitle: string) => {
-    if (!session) return
-    const { error } = await supabase
-      .from('saved_prompts')
-      .update({ deleted_at: new Date().toISOString(), updated_by: session.user.id })
-      .eq('id', promptId)
-
-    if (!error) {
+    try {
+      await authFetch(`/api/prompts/${promptId}`, { method: 'DELETE' })
       setPrompts(prev => prev.filter(item => item.id !== promptId))
       setTeamPrompts(prev => prev.filter(item => item.id !== promptId))
       setSharedPrompts(prev => prev.filter(item => item.id !== promptId))
       setRecentlyDeletedPromptId(promptId)
       setRecentlyDeletedPromptTitle(promptTitle)
       setRestoreStatus('')
+    } catch (error) {
+      setAuthMessage(error instanceof Error ? error.message : 'Delete failed')
     }
   }
 
@@ -453,9 +328,7 @@ export default function Home() {
     if (!recentlyDeletedPromptId) return
     try {
       setRestoreStatus(t(locale, 'loading'))
-      await authFetch(`/api/prompts/${recentlyDeletedPromptId}/restore`, {
-        method: 'POST',
-      })
+      await authFetch(`/api/prompts/${recentlyDeletedPromptId}/restore`, { method: 'POST' })
       setRestoreStatus(t(locale, 'success'))
       setRecentlyDeletedPromptId('')
       setRecentlyDeletedPromptTitle('')
@@ -468,12 +341,11 @@ export default function Home() {
   }
 
   const handleFavoritePrompt = async (promptId: string, isFavorite: boolean) => {
-    if (!session) return
-    await supabase
-      .from('saved_prompts')
-      .update({ is_favorite: !isFavorite, updated_by: session.user.id })
-      .eq('id', promptId)
-
+    await authFetch(`/api/prompts/${promptId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'favorite', is_favorite: !isFavorite }),
+    })
     setPrompts(prev => prev.map(item => (item.id === promptId ? { ...item, is_favorite: !isFavorite } : item)))
   }
 
@@ -599,20 +471,20 @@ export default function Home() {
     setStudioValidation({ passed: validation.passed, failures: validation.failures })
   }
 
-  if (!isSupabaseConfigured) {
+  if (!isClerkConfigured) {
     return (
       <main className="pt-24 px-6 max-w-3xl mx-auto">
         <div className="glass-card p-6">
           <h1 className="text-2xl font-bold mb-2">Prompt Coach</h1>
           <p className="text-sm text-on-surface-variant">
-            Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` to continue.
+            Set `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and `NEON_DATABASE_URL` to continue.
           </p>
         </div>
       </main>
     )
   }
 
-  if (authLoading || isBootstrapping) {
+  if (!isLoaded || isBootstrapping) {
     return (
       <main className="pt-24 px-6 max-w-3xl mx-auto">
         <div className="glass-card p-6 flex items-center gap-2 text-sm">
@@ -623,25 +495,14 @@ export default function Home() {
     )
   }
 
-  if (FEATURE_FLAGS.authRequired && !session) {
+  if (FEATURE_FLAGS.authRequired && !userId) {
     return (
       <main className="pt-24 px-6 max-w-md mx-auto">
         <div className="glass-card p-6 space-y-4">
           <h1 className="text-2xl font-bold">{t(locale, 'signIn')}</h1>
-          <input
-            type="email"
-            value={email}
-            onChange={e => setEmail(e.target.value)}
-            placeholder={t(locale, 'email')}
-            className="w-full p-3 rounded-xl"
-          />
-          <button className="btn-primary w-full" onClick={handleSendMagicLink}>
-            {t(locale, 'sendMagicLink')}
-          </button>
-          <button className="btn-secondary w-full" onClick={handleGoogleSignIn}>
-            {t(locale, 'orContinueWith')} {t(locale, 'google')}
-          </button>
-          {authMessage && <p className="text-xs text-on-surface-variant">{authMessage}</p>}
+          <SignInButton mode="modal">
+            <button className="btn-primary w-full">{t(locale, 'signIn')}</button>
+          </SignInButton>
         </div>
       </main>
     )
@@ -680,10 +541,10 @@ export default function Home() {
             </select>
           )}
 
-          <button className="btn-secondary text-xs" onClick={handleSignOut}>
-            <LogOut size={14} className="inline mr-1" />
-            {t(locale, 'signOut')}
-          </button>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="hidden md:inline text-on-surface-variant">{user?.primaryEmailAddress?.emailAddress || userId}</span>
+            <UserButton afterSignOutUrl="/" />
+          </div>
         </div>
       </header>
 
@@ -939,7 +800,8 @@ export default function Home() {
                   <span>{t(locale, 'source')}: {item.source_url}</span>
                   <span>{t(locale, 'license')}: {item.license || '-'}</span>
                   <span>
-                    {t(locale, 'lastVerified')}: {item.last_verified_at ? new Date(item.last_verified_at).toLocaleDateString(locale === 'th' ? 'th-TH' : 'en-US') : '-'}
+                    {t(locale, 'lastVerified')}:{' '}
+                    {item.last_verified_at ? new Date(item.last_verified_at).toLocaleDateString(locale === 'th' ? 'th-TH' : 'en-US') : '-'}
                   </span>
                 </div>
               </article>
@@ -962,18 +824,18 @@ export default function Home() {
         <div className="floating-nav w-full rounded-2xl py-2 px-2 overflow-x-auto">
           <div className="flex min-w-max gap-2">
             {TABS.map(tab => {
-            const Icon = tab.icon
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-2 rounded-xl text-xs inline-flex items-center gap-1 ${activeTab === tab.id ? 'bg-white/20' : ''}`}
-              >
-                <Icon size={14} />
-                {tabLabel(locale, tab.id)}
-              </button>
-            )
-          })}
+              const Icon = tab.icon
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3 py-2 rounded-xl text-xs inline-flex items-center gap-1 ${activeTab === tab.id ? 'bg-white/20' : ''}`}
+                >
+                  <Icon size={14} />
+                  {tabLabel(locale, tab.id)}
+                </button>
+              )
+            })}
           </div>
         </div>
       </nav>

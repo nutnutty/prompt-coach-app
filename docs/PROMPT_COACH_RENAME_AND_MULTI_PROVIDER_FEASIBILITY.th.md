@@ -8,7 +8,7 @@
 
 ## Baseline ปัจจุบัน (จาก repo เดิม)
 
-- แอปเป็น Next.js + Supabase
+- แอปเป็น Next.js + Clerk Auth + Neon Postgres
 - โค้ดเดิมผูกกับ Anthropic/Claude ค่อนข้างมาก (ชื่อ, metadata, pricing, copy)
 - ไม่มี abstraction สำหรับ provider/model ที่ขยายง่าย
 

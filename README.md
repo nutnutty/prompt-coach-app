@@ -1,10 +1,10 @@
 # Prompt Coach v2.1
 
-Secure multi-user prompt engineering platform (TH/EN) with workspace RBAC, share links, provider contract checks, and research-backed prompt library ingestion.
+Secure multi-user prompt engineering platform (TH/EN) with Clerk auth, Neon Postgres, workspace RBAC, share links, provider contract checks, and research-backed library ingestion.
 
 ## Core capabilities
 
-- Supabase Auth required (email OTP + OAuth) with session bootstrap
+- Clerk authentication (Email OTP + OAuth) with session bootstrap
 - Personal + team workspaces with roles: `owner | admin | editor | viewer`
 - Prompt visibility and sharing:
   - `private`
@@ -15,24 +15,26 @@ Secure multi-user prompt engineering platform (TH/EN) with workspace RBAC, share
   - DAIR Prompt Engineering Guide
   - prompts.chat
   - source/license/last_verified metadata and moderation status
-- Strict RLS baseline (no permissive `USING (true)` policies)
 - Audit events + soft delete model (`deleted_at`)
+- Legacy localStorage identity mapping support (`prompt-coach-user-id`, `claude-coach-user-id`)
 
 ## Tech stack
 
 - Next.js 14 (App Router)
 - TypeScript
-- Supabase (Auth + Postgres + RLS)
-- Vitest (provider contract tests)
+- Clerk (`@clerk/nextjs`)
+- Neon Postgres (`postgres` driver)
+- Vitest (provider contract + schema regression tests)
 
 ## Environment variables
 
 Create `.env.local`:
 
 ```bash
-NEXT_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon-key>
-SUPABASE_SERVICE_ROLE_KEY=<service-role-key>
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_xxx
+CLERK_SECRET_KEY=sk_test_xxx
+NEON_DATABASE_URL=postgres://USER:PASSWORD@HOST/DB?sslmode=require
+
 ADMIN_EMAILS=admin1@example.com,admin2@example.com
 PROMPT_RESTORE_WINDOW_DAYS=30
 
@@ -43,18 +45,18 @@ ENABLE_PROMPT_SHARING=true
 ENABLE_EXTERNAL_LIBRARY=true
 ```
 
-## Database setup
+Detailed setup steps: `docs/CLERK_NEON_SETUP.md`.
+
+## Database setup (Neon)
 
 ### Fresh install
 
-1. Open Supabase SQL editor.
-2. Run `supabase-schema.sql`.
+1. Create a Neon Postgres database.
+2. Run [`neon-schema.sql`](./neon-schema.sql) in Neon SQL editor.
 
-### Existing install upgrade
+### Existing legacy install
 
-1. Run `docs/migrations/2026-04-01-v2_1-auth-rbac-sharing.sql`.
-2. Keep legacy columns during transition (`user_id TEXT`) for dual-read/backfill.
-3. After 1-2 releases, remove legacy columns when data migration is complete.
+Use a new Neon database for v2.1 and migrate data with export/import scripts before cutover. This avoids schema drift and avoids touching the old production app.
 
 ## Local development
 
@@ -134,21 +136,22 @@ Required secret:
 - `POST /api/workspaces/{id}/members`
 - `PATCH /api/workspaces/{id}/members`
 - `DELETE /api/workspaces/{id}/members`
+- `GET /api/prompts`
+- `POST /api/prompts`
+- `PATCH /api/prompts/{id}`
+- `DELETE /api/prompts/{id}`
 - `POST /api/prompts/{id}/share`
 - `POST /api/prompts/{id}/restore`
 - `GET /api/shared/{token}`
+- `GET /api/library`
 - `POST /api/admin/ingest/prompts-chat`
 - `POST /api/admin/ingest/prompt-guide`
 - `POST /api/admin/refresh/provider-rules`
 
-## Official provider sources
-
-See `docs/OFFICIAL_PROVIDER_SOURCE_MAP.md` for the verified official source set used by `provider_rules`.
-
 ## Security validation
 
 - Static regression checks are included in `npm run test` (`lib/schema-security.test.ts`).
-- Runtime checklist for staging is in `docs/security/RLS_IDOR_TEST_CHECKLIST.md`.
+- Runtime checklist for staging is in `docs/security/ACCESS_CONTROL_IDOR_TEST_CHECKLIST.md`.
 
 ## Rename + compatibility
 

@@ -6,17 +6,28 @@ export async function GET(req: NextRequest) {
   const ctx = await getAuthContext(req)
   if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { data, error } = await ctx.client
-    .from('workspace_members')
-    .select('role, workspaces(id, type, name, owner_user_id, created_at, updated_at)')
-    .eq('user_id', ctx.user.id)
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-  const workspaces = (data || []).map((row: any) => ({
-    role: row.role,
-    ...(row.workspaces || {}),
-  }))
+  const workspaces = await ctx.sql<{
+    id: string
+    type: 'personal' | 'team'
+    name: string
+    owner_user_id: string
+    created_at: string
+    updated_at: string
+    role: string
+  }[]>`
+    SELECT
+      w.id,
+      w.type,
+      w.name,
+      w.owner_user_id,
+      w.created_at,
+      w.updated_at,
+      wm.role
+    FROM workspace_members wm
+    INNER JOIN workspaces w ON w.id = wm.workspace_id
+    WHERE wm.user_id = ${ctx.user.id}
+    ORDER BY w.created_at DESC
+  `
 
   return NextResponse.json({ workspaces })
 }
@@ -27,40 +38,39 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}))
   const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : 'New Team'
-  const type = body?.type === 'personal' ? 'personal' : 'team'
+  const type = 'team'
 
-  const created = await ctx.client
-    .from('workspaces')
-    .insert({
-      type,
-      name,
-      owner_user_id: ctx.user.id,
-    })
-    .select('id, type, name, owner_user_id, created_at, updated_at')
-    .single()
+  const created = await ctx.sql<{
+    id: string
+    type: 'personal' | 'team'
+    name: string
+    owner_user_id: string
+    created_at: string
+    updated_at: string
+  }[]>`
+    INSERT INTO workspaces (type, name, owner_user_id)
+    VALUES (${type}, ${name}, ${ctx.user.id})
+    RETURNING id, type, name, owner_user_id, created_at, updated_at
+  `
 
-  if (created.error || !created.data) {
-    return NextResponse.json({ error: created.error?.message || 'Cannot create workspace' }, { status: 500 })
+  if (!created[0]) {
+    return NextResponse.json({ error: 'Cannot create workspace' }, { status: 500 })
   }
 
-  const membership = await ctx.client.from('workspace_members').insert({
-    workspace_id: created.data.id,
-    user_id: ctx.user.id,
-    role: 'owner',
-    created_by: ctx.user.id,
-  })
+  await ctx.sql`
+    INSERT INTO workspace_members (workspace_id, user_id, role, created_by)
+    VALUES (${created[0].id}, ${ctx.user.id}, 'owner', ${ctx.user.id})
+    ON CONFLICT (workspace_id, user_id)
+    DO UPDATE SET role = 'owner'
+  `
 
-  if (membership.error) {
-    return NextResponse.json({ error: membership.error.message }, { status: 500 })
-  }
-
-  await writeAuditEvent(ctx.client, {
+  await writeAuditEvent(ctx.sql, {
     actorUserId: ctx.user.id,
     eventType: 'workspace.create',
     entityType: 'workspace',
-    entityId: created.data.id,
+    entityId: created[0].id,
     metadata: { type, name },
   })
 
-  return NextResponse.json({ workspace: { ...created.data, role: 'owner' } })
+  return NextResponse.json({ workspace: { ...created[0], role: 'owner' } })
 }

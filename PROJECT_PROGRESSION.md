@@ -6,7 +6,7 @@ Status: Rename + multi-provider foundation implemented
 ## Repo Profile
 
 - Project: `prompt-coach`
-- Stack: `Next.js web application, Tailwind CSS, TypeScript, Supabase`
+- Stack: `Next.js web application, Tailwind CSS, TypeScript, Clerk, Neon Postgres`
 - Deploy target: `vercel`
 
 ## In Progress

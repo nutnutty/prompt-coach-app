@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { writeAuditEvent } from '@/lib/audit'
 import { getAuthContext } from '@/lib/server-auth'
-import { createServiceRoleClient } from '@/lib/supabase'
+import { getWorkspaceRole } from '@/lib/db-access'
 
 type Params = { params: { id: string } }
 
@@ -19,24 +19,23 @@ export async function POST(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req)
   if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  let admin
-  try {
-    admin = createServiceRoleClient()
-  } catch {
-    return NextResponse.json({ error: 'Service role is not configured' }, { status: 500 })
-  }
+  const promptRows = await ctx.sql<{
+    id: string
+    owner_user_id: string
+    workspace_id: string
+    deleted_at: string | null
+  }[]>`
+    SELECT id, owner_user_id, workspace_id, deleted_at
+    FROM saved_prompts
+    WHERE id = ${params.id}
+    LIMIT 1
+  `
 
-  const promptResult = await admin
-    .from('saved_prompts')
-    .select('id, owner_user_id, workspace_id, deleted_at')
-    .eq('id', params.id)
-    .single()
-
-  if (promptResult.error || !promptResult.data) {
+  const prompt = promptRows[0]
+  if (!prompt) {
     return NextResponse.json({ error: 'Prompt not found' }, { status: 404 })
   }
 
-  const prompt = promptResult.data
   if (!prompt.deleted_at) {
     return NextResponse.json({ error: 'Prompt is not deleted' }, { status: 400 })
   }
@@ -52,35 +51,21 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   let allowed = prompt.owner_user_id === ctx.user.id
-
   if (!allowed && prompt.workspace_id) {
-    const membership = await ctx.client
-      .from('workspace_members')
-      .select('role')
-      .eq('workspace_id', prompt.workspace_id)
-      .eq('user_id', ctx.user.id)
-      .maybeSingle()
-    allowed = canManageRole(membership.data?.role)
+    const role = await getWorkspaceRole(ctx.sql, prompt.workspace_id, ctx.user.id)
+    allowed = canManageRole(role)
   }
 
   if (!allowed) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
 
-  const restored = await admin
-    .from('saved_prompts')
-    .update({
-      deleted_at: null,
-      updated_by: ctx.user.id,
-    })
-    .eq('id', params.id)
-    .not('deleted_at', 'is', null)
-    .select('id')
-    .single()
+  await ctx.sql`
+    UPDATE saved_prompts
+    SET deleted_at = NULL, updated_by = ${ctx.user.id}, updated_at = NOW()
+    WHERE id = ${params.id}
+      AND deleted_at IS NOT NULL
+  `
 
-  if (restored.error || !restored.data) {
-    return NextResponse.json({ error: restored.error?.message || 'Cannot restore prompt' }, { status: 500 })
-  }
-
-  await writeAuditEvent(ctx.client, {
+  await writeAuditEvent(ctx.sql, {
     actorUserId: ctx.user.id,
     eventType: 'prompt.restore',
     entityType: 'prompt',

@@ -2,7 +2,8 @@ import crypto from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthContext } from '@/lib/server-auth'
 import { writeAuditEvent } from '@/lib/audit'
-import { PromptPermission, PromptVisibility } from '@/lib/supabase'
+import { PromptPermission, PromptVisibility } from '@/lib/db-types'
+import { canUserEditPrompt } from '@/lib/db-access'
 
 const PERMISSIONS: PromptPermission[] = ['view', 'comment', 'edit']
 const VISIBILITY: PromptVisibility[] = ['private', 'workspace', 'unlisted_link']
@@ -13,20 +14,11 @@ function randomToken(): string {
   return crypto.randomBytes(24).toString('base64url')
 }
 
-async function canEditPrompt(
-  ctx: NonNullable<Awaited<ReturnType<typeof getAuthContext>>>,
-  promptId: string
-): Promise<boolean> {
-  const { data, error } = await ctx.client.rpc('can_user_edit_prompt', { pid: promptId })
-  if (error) return false
-  return Boolean(data)
-}
-
 export async function POST(req: NextRequest, { params }: Params) {
   const ctx = await getAuthContext(req)
   if (!ctx) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  if (!(await canEditPrompt(ctx, params.id))) {
+  if (!(await canUserEditPrompt(ctx.sql, params.id, ctx.user.id))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
@@ -35,16 +27,24 @@ export async function POST(req: NextRequest, { params }: Params) {
   const permission: PromptPermission = PERMISSIONS.includes(body?.permission) ? body.permission : 'view'
 
   if (mode === 'list_links') {
-    const { data, error } = await ctx.client
-      .from('prompt_share_links')
-      .select('id, prompt_id, token, permission, expires_at, revoked_at, created_at')
-      .eq('prompt_id', params.id)
-      .is('revoked_at', null)
-      .order('created_at', { ascending: false })
-      .limit(50)
+    const links = await ctx.sql<{
+      id: string
+      prompt_id: string
+      token: string
+      permission: PromptPermission
+      expires_at: string | null
+      revoked_at: string | null
+      created_at: string
+    }[]>`
+      SELECT id, prompt_id, token, permission, expires_at, revoked_at, created_at
+      FROM prompt_share_links
+      WHERE prompt_id = ${params.id}
+        AND revoked_at IS NULL
+      ORDER BY created_at DESC
+      LIMIT 50
+    `
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-    return NextResponse.json({ links: data || [] })
+    return NextResponse.json({ links })
   }
 
   if (mode === 'create_link') {
@@ -52,28 +52,31 @@ export async function POST(req: NextRequest, { params }: Params) {
     const expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000).toISOString()
     const token = randomToken()
 
-    const inserted = await ctx.client
-      .from('prompt_share_links')
-      .insert({
-        prompt_id: params.id,
-        token,
-        permission,
-        expires_at: expiresAt,
-        created_by: ctx.user.id,
-      })
-      .select('id, prompt_id, token, permission, expires_at, revoked_at, created_at')
-      .single()
+    const inserted = await ctx.sql<{
+      id: string
+      prompt_id: string
+      token: string
+      permission: PromptPermission
+      expires_at: string | null
+      revoked_at: string | null
+      created_at: string
+    }[]>`
+      INSERT INTO prompt_share_links (prompt_id, token, permission, expires_at, created_by)
+      VALUES (${params.id}, ${token}, ${permission}, ${expiresAt}, ${ctx.user.id})
+      RETURNING id, prompt_id, token, permission, expires_at, revoked_at, created_at
+    `
 
-    if (inserted.error || !inserted.data) {
-      return NextResponse.json({ error: inserted.error?.message || 'Cannot create share link' }, { status: 500 })
+    if (!inserted[0]) {
+      return NextResponse.json({ error: 'Cannot create share link' }, { status: 500 })
     }
 
-    await ctx.client
-      .from('saved_prompts')
-      .update({ visibility: 'unlisted_link', updated_by: ctx.user.id })
-      .eq('id', params.id)
+    await ctx.sql`
+      UPDATE saved_prompts
+      SET visibility = 'unlisted_link', updated_by = ${ctx.user.id}, updated_at = NOW()
+      WHERE id = ${params.id}
+    `
 
-    await writeAuditEvent(ctx.client, {
+    await writeAuditEvent(ctx.sql, {
       actorUserId: ctx.user.id,
       eventType: 'prompt.share.link.create',
       entityType: 'prompt',
@@ -83,8 +86,8 @@ export async function POST(req: NextRequest, { params }: Params) {
 
     return NextResponse.json({
       ok: true,
-      shareLink: inserted.data,
-      publicUrl: `/shared/${inserted.data.token}`,
+      shareLink: inserted[0],
+      publicUrl: `/shared/${inserted[0].token}`,
     })
   }
 
@@ -96,14 +99,23 @@ export async function POST(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: 'linkId or token is required' }, { status: 400 })
     }
 
-    let query = ctx.client.from('prompt_share_links').update({ revoked_at: new Date().toISOString() }).eq('prompt_id', params.id)
-    if (linkId) query = query.eq('id', linkId)
-    if (token) query = query.eq('token', token)
+    if (linkId) {
+      await ctx.sql`
+        UPDATE prompt_share_links
+        SET revoked_at = NOW()
+        WHERE prompt_id = ${params.id}
+          AND id = ${linkId}
+      `
+    } else {
+      await ctx.sql`
+        UPDATE prompt_share_links
+        SET revoked_at = NOW()
+        WHERE prompt_id = ${params.id}
+          AND token = ${token}
+      `
+    }
 
-    const { error } = await query
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-    await writeAuditEvent(ctx.client, {
+    await writeAuditEvent(ctx.sql, {
       actorUserId: ctx.user.id,
       eventType: 'prompt.share.link.revoke',
       entityType: 'prompt',
@@ -123,19 +135,57 @@ export async function POST(req: NextRequest, { params }: Params) {
       return NextResponse.json({ error: 'Missing target subject id' }, { status: 400 })
     }
 
-    const { error } = await ctx.client.from('prompt_permissions').upsert({
-      prompt_id: params.id,
-      subject_type: subjectType,
-      subject_user_id: subjectUserId,
-      subject_workspace_id: subjectWorkspaceId,
-      permission,
-      created_by: ctx.user.id,
-      revoked_at: null,
-    })
+    if (subjectType === 'user') {
+      await ctx.sql`
+        INSERT INTO prompt_permissions (
+          prompt_id,
+          subject_type,
+          subject_user_id,
+          subject_workspace_id,
+          permission,
+          created_by,
+          revoked_at
+        )
+        VALUES (
+          ${params.id},
+          'user',
+          ${subjectUserId},
+          NULL,
+          ${permission},
+          ${ctx.user.id},
+          NULL
+        )
+        ON CONFLICT (prompt_id, subject_user_id)
+        WHERE subject_type = 'user' AND revoked_at IS NULL
+        DO UPDATE SET permission = EXCLUDED.permission, revoked_at = NULL, created_by = EXCLUDED.created_by
+      `
+    } else {
+      await ctx.sql`
+        INSERT INTO prompt_permissions (
+          prompt_id,
+          subject_type,
+          subject_user_id,
+          subject_workspace_id,
+          permission,
+          created_by,
+          revoked_at
+        )
+        VALUES (
+          ${params.id},
+          'workspace',
+          NULL,
+          ${subjectWorkspaceId},
+          ${permission},
+          ${ctx.user.id},
+          NULL
+        )
+        ON CONFLICT (prompt_id, subject_workspace_id)
+        WHERE subject_type = 'workspace' AND revoked_at IS NULL
+        DO UPDATE SET permission = EXCLUDED.permission, revoked_at = NULL, created_by = EXCLUDED.created_by
+      `
+    }
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-    await writeAuditEvent(ctx.client, {
+    await writeAuditEvent(ctx.sql, {
       actorUserId: ctx.user.id,
       eventType: 'prompt.permission.grant',
       entityType: 'prompt',
@@ -153,14 +203,22 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   if (mode === 'set_visibility') {
     const visibility: PromptVisibility = VISIBILITY.includes(body?.visibility) ? body.visibility : 'private'
-    const { error } = await ctx.client
-      .from('saved_prompts')
-      .update({ visibility, updated_by: ctx.user.id })
-      .eq('id', params.id)
+    await ctx.sql`
+      UPDATE saved_prompts
+      SET visibility = ${visibility}, updated_by = ${ctx.user.id}, updated_at = NOW()
+      WHERE id = ${params.id}
+    `
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    if (visibility === 'private') {
+      await ctx.sql`
+        UPDATE prompt_share_links
+        SET revoked_at = NOW()
+        WHERE prompt_id = ${params.id}
+          AND revoked_at IS NULL
+      `
+    }
 
-    await writeAuditEvent(ctx.client, {
+    await writeAuditEvent(ctx.sql, {
       actorUserId: ctx.user.id,
       eventType: 'prompt.visibility.set',
       entityType: 'prompt',

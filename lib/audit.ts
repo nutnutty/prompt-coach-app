@@ -1,4 +1,4 @@
-import { SupabaseClient } from '@supabase/supabase-js'
+import { SqlClient } from '@/lib/neon'
 
 const REDACT_KEYS = new Set(['original_prompt', 'improved_prompt', 'prompt_text', 'content', 'raw'])
 
@@ -19,7 +19,7 @@ function redact(value: unknown): unknown {
 }
 
 export async function writeAuditEvent(
-  client: SupabaseClient,
+  sql: SqlClient,
   input: {
     actorUserId: string
     eventType: string
@@ -28,13 +28,15 @@ export async function writeAuditEvent(
     metadata?: Record<string, unknown>
   }
 ): Promise<void> {
-  const payload = {
-    actor_user_id: input.actorUserId,
-    event_type: input.eventType,
-    entity_type: input.entityType,
-    entity_id: input.entityId || null,
-    metadata: redact(input.metadata || {}),
-  }
-
-  await client.from('audit_events').insert(payload)
+  const metadata = redact(input.metadata || {})
+  await sql`
+    INSERT INTO audit_events (actor_user_id, event_type, entity_type, entity_id, metadata)
+    VALUES (
+      ${input.actorUserId},
+      ${input.eventType},
+      ${input.entityType},
+      ${input.entityId || null},
+      ${JSON.stringify(metadata)}::jsonb
+    )
+  `
 }

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAdmin } from '@/lib/admin-api'
 import { checksumOf } from '@/lib/csv'
-import { createServiceRoleClient } from '@/lib/supabase'
 
 const GUIDE_RAW_URL = 'https://raw.githubusercontent.com/dair-ai/Prompt-Engineering-Guide/main/README.md'
 
@@ -41,33 +40,42 @@ export async function POST(req: NextRequest) {
   const auth = await requireAdmin(req)
   if (!auth.ok) return auth.response
 
-  const admin = createServiceRoleClient()
+  const sql = auth.ctx.sql
   const actorUserId = auth.ctx.user.id
 
-  const sourceResult = await admin
-    .from('source_registry')
-    .upsert({
-      source_key: 'dair_prompt_engineering_guide',
-      name: 'DAIR Prompt Engineering Guide',
-      source_type: 'research_repo',
-      base_url: 'https://github.com/dair-ai/Prompt-Engineering-Guide',
-      license: 'MIT',
-      last_verified_at: new Date().toISOString(),
-    })
-    .select('id')
-    .single()
+  const sourceRows = await sql<{ id: string }[]>`
+    INSERT INTO source_registry (source_key, name, source_type, base_url, license, last_verified_at)
+    VALUES (
+      'dair_prompt_engineering_guide',
+      'DAIR Prompt Engineering Guide',
+      'research_repo',
+      'https://github.com/dair-ai/Prompt-Engineering-Guide',
+      'MIT',
+      NOW()
+    )
+    ON CONFLICT (source_key)
+    DO UPDATE SET
+      name = EXCLUDED.name,
+      source_type = EXCLUDED.source_type,
+      base_url = EXCLUDED.base_url,
+      license = EXCLUDED.license,
+      last_verified_at = NOW(),
+      updated_at = NOW()
+    RETURNING id
+  `
 
-  if (sourceResult.error || !sourceResult.data) {
-    return NextResponse.json({ error: sourceResult.error?.message || 'Cannot upsert source registry' }, { status: 500 })
+  if (!sourceRows[0]?.id) {
+    return NextResponse.json({ error: 'Cannot upsert source registry' }, { status: 500 })
   }
 
-  const ingestRun = await admin
-    .from('content_ingest_runs')
-    .insert({ source_key: 'dair_prompt_engineering_guide', status: 'running', created_by: actorUserId })
-    .select('id')
-    .single()
+  const sourceId = sourceRows[0].id
 
-  const ingestRunId = ingestRun.data?.id || null
+  const ingestRunRows = await sql<{ id: string }[]>`
+    INSERT INTO content_ingest_runs (source_key, status, created_by)
+    VALUES ('dair_prompt_engineering_guide', 'running', ${actorUserId})
+    RETURNING id
+  `
+  const ingestRunId = ingestRunRows[0]?.id || null
 
   try {
     const response = await fetch(GUIDE_RAW_URL, { cache: 'no-store' })
@@ -76,77 +84,100 @@ export async function POST(req: NextRequest) {
     const markdown = await response.text()
     const sections = extractSections(markdown)
 
-    const existing = await admin
-      .from('guide_knowledge_nodes')
-      .select('id, node_key')
-      .eq('source_id', sourceResult.data.id)
+    const existing = await sql<{ node_key: string }[]>`
+      SELECT node_key
+      FROM guide_knowledge_nodes
+      WHERE source_id = ${sourceId}
+    `
 
-    const existingNodeKeys = new Set((existing.data || []).map(item => item.node_key))
-
+    const existingNodeKeys = new Set(existing.map(item => item.node_key))
     let insertedCount = 0
     let updatedCount = 0
 
     for (const section of sections) {
-      const payload = {
-        source_id: sourceResult.data.id,
-        node_key: section.nodeKey,
-        title: section.title,
-        category: section.category,
-        content_md: section.content,
-        provider_tags: ['openai', 'anthropic', 'google', 'meta'],
-        moderation_status: 'safe',
-        source_url: GUIDE_RAW_URL,
-        license: 'MIT',
-        last_verified_at: new Date().toISOString(),
-      }
-
       if (existingNodeKeys.has(section.nodeKey)) {
-        const { error } = await admin.from('guide_knowledge_nodes').update(payload).eq('node_key', section.nodeKey)
-        if (error) throw error
+        await sql`
+          UPDATE guide_knowledge_nodes
+          SET
+            title = ${section.title},
+            category = ${section.category},
+            content_md = ${section.content},
+            provider_tags = ${['openai', 'anthropic', 'google', 'meta']},
+            moderation_status = 'safe',
+            source_url = ${GUIDE_RAW_URL},
+            license = 'MIT',
+            last_verified_at = NOW(),
+            updated_at = NOW()
+          WHERE node_key = ${section.nodeKey}
+        `
         updatedCount += 1
       } else {
-        const { error } = await admin.from('guide_knowledge_nodes').insert(payload)
-        if (error) throw error
+        await sql`
+          INSERT INTO guide_knowledge_nodes (
+            source_id,
+            node_key,
+            title,
+            category,
+            content_md,
+            provider_tags,
+            moderation_status,
+            source_url,
+            license,
+            last_verified_at
+          )
+          VALUES (
+            ${sourceId},
+            ${section.nodeKey},
+            ${section.title},
+            ${section.category},
+            ${section.content},
+            ${['openai', 'anthropic', 'google', 'meta']},
+            'safe',
+            ${GUIDE_RAW_URL},
+            'MIT',
+            NOW()
+          )
+        `
         insertedCount += 1
       }
     }
 
     if (ingestRunId) {
-      await admin
-        .from('content_ingest_runs')
-        .update({
-          status: 'success',
-          inserted_count: insertedCount,
-          updated_count: updatedCount,
-          skipped_count: 0,
-          error_count: 0,
-          notes: `Imported from ${GUIDE_RAW_URL}`,
-        })
-        .eq('id', ingestRunId)
+      await sql`
+        UPDATE content_ingest_runs
+        SET
+          status = 'success',
+          inserted_count = ${insertedCount},
+          updated_count = ${updatedCount},
+          skipped_count = 0,
+          error_count = 0,
+          notes = ${`Imported from ${GUIDE_RAW_URL}`}
+        WHERE id = ${ingestRunId}
+      `
     }
 
-    await admin.from('audit_events').insert({
-      actor_user_id: actorUserId,
-      event_type: 'ingest.prompt_guide',
-      entity_type: 'content_ingest_runs',
-      entity_id: ingestRunId,
-      metadata: {
-        inserted_count: insertedCount,
-        updated_count: updatedCount,
-      },
-    })
+    await sql`
+      INSERT INTO audit_events (actor_user_id, event_type, entity_type, entity_id, metadata)
+      VALUES (
+        ${actorUserId},
+        'ingest.prompt_guide',
+        'content_ingest_runs',
+        ${ingestRunId},
+        ${JSON.stringify({ inserted_count: insertedCount, updated_count: updatedCount })}::jsonb
+      )
+    `
 
     return NextResponse.json({ ok: true, insertedCount, updatedCount, source: 'dair_prompt_engineering_guide' })
   } catch (error) {
     if (ingestRunId) {
-      await admin
-        .from('content_ingest_runs')
-        .update({
-          status: 'failed',
-          error_count: 1,
-          notes: error instanceof Error ? error.message : 'Unknown ingest error',
-        })
-        .eq('id', ingestRunId)
+      await sql`
+        UPDATE content_ingest_runs
+        SET
+          status = 'failed',
+          error_count = 1,
+          notes = ${error instanceof Error ? error.message : 'Unknown ingest error'}
+        WHERE id = ${ingestRunId}
+      `
     }
 
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Ingest failed' }, { status: 500 })
