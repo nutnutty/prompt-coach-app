@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify:deploy-target": "bash ./scripts/verify-vercel-target.sh",
+    "deploy:safe:prod": "bash ./scripts/deploy-safe.sh --prod",
+    "deploy:safe:preview": "bash ./scripts/deploy-safe.sh --preview"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.39.0",

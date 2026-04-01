@@ -73,6 +73,42 @@ npm run test
 npm run build
 ```
 
+## Safe deployment workflow
+
+This repository includes deploy guardrails to prevent accidentally overwriting legacy projects.
+
+1. Link this repo to the new project only:
+
+```bash
+npx vercel link --yes --project prompt-coach-app --scope nutnuttys-projects
+```
+
+2. Verify target project:
+
+```bash
+npm run verify:deploy-target
+```
+
+3. Safe production deploy (runs lint + test + build first):
+
+```bash
+npm run deploy:safe:prod
+```
+
+4. Safe preview deploy:
+
+```bash
+npm run deploy:safe:preview
+```
+
+Default guardrail values:
+
+- `EXPECTED_VERCEL_PROJECT=prompt-coach-app`
+- `EXPECTED_VERCEL_ORG=team_GFXAvxjE1e9EfSruNynbL7RO`
+- `BLOCKED_VERCEL_PROJECT=claude-coach-app`
+
+If `.vercel/project.json` points to `claude-coach-app`, deployment is blocked.
+
 ## API surface (v2.1)
 
 - `POST /api/auth/callback`
