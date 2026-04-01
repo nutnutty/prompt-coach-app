@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { SignInButton, UserButton, useAuth, useUser } from '@clerk/nextjs'
+import { SignInButton, SignUpButton, UserButton, useAuth, useUser } from '@clerk/nextjs'
 import {
   BookOpen,
   Calculator,
@@ -500,9 +500,17 @@ export default function Home() {
       <main className="pt-24 px-6 max-w-md mx-auto">
         <div className="glass-card p-6 space-y-4">
           <h1 className="text-2xl font-bold">{t(locale, 'signIn')}</h1>
-          <SignInButton mode="modal">
-            <button className="btn-primary w-full">{t(locale, 'signIn')}</button>
-          </SignInButton>
+          <p className="text-xs text-on-surface-variant">
+            {locale === 'th' ? 'หากยังไม่มีบัญชี ให้กด Sign Up ก่อน' : 'If you do not have an account yet, start with Sign Up.'}
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <SignInButton mode="modal">
+              <button className="btn-primary w-full">{t(locale, 'signIn')}</button>
+            </SignInButton>
+            <SignUpButton mode="modal">
+              <button className="btn-secondary w-full">{locale === 'th' ? 'Sign Up' : 'Sign Up'}</button>
+            </SignUpButton>
+          </div>
         </div>
       </main>
     )
