@@ -22,7 +22,10 @@ import {
   SavedPrompt,
   Workspace,
 } from '@/lib/db-types'
+import { FeatureGuidePanel } from '@/app/components/feature-guide-panel'
+import { JourneyChecklist } from '@/app/components/journey-checklist'
 import { isClerkConfigured } from '@/lib/clerk'
+import { GuideTab } from '@/lib/feature-guides'
 import {
   AnalysisResult,
   MODEL_CATALOG,
@@ -36,6 +39,7 @@ import {
 } from '@/lib/analyzer'
 import { FEATURE_FLAGS } from '@/lib/flags'
 import { Locale, t } from '@/lib/i18n'
+import { DEFAULT_JOURNEY_MODE, JourneyMode, isJourneyMode } from '@/lib/journey-modes'
 import { Provider, transpilePrompt, validateProviderContract } from '@/lib/provider-contract'
 
 const TABS = [
@@ -49,7 +53,17 @@ const TABS = [
   { id: 'reference', icon: Settings2 },
 ] as const
 
-type AppTab = (typeof TABS)[number]['id']
+type AppTab = GuideTab
+type JourneyProgressState = Record<JourneyMode, Record<string, boolean>>
+const JOURNEY_STORAGE_KEY = 'prompt-coach-journey'
+
+function createEmptyJourneyProgress(): JourneyProgressState {
+  return {
+    beginner: {},
+    power_user: {},
+    team_admin: {},
+  }
+}
 
 function getLegacyUserId(): string {
   if (typeof window === 'undefined') return ''
@@ -90,6 +104,8 @@ export default function Home() {
   const { user } = useUser()
 
   const [activeTab, setActiveTab] = useState<AppTab>('calculator')
+  const [journeyMode, setJourneyMode] = useState<JourneyMode>(DEFAULT_JOURNEY_MODE)
+  const [journeyProgress, setJourneyProgress] = useState<JourneyProgressState>(() => createEmptyJourneyProgress())
   const [locale, setLocale] = useState<Locale>('th')
   const [authMessage, setAuthMessage] = useState('')
   const [workspaces, setWorkspaces] = useState<Array<Workspace & { role: string }>>([])
@@ -143,6 +159,7 @@ export default function Home() {
     () => workspaces.find(w => w.id === selectedWorkspaceId) || null,
     [workspaces, selectedWorkspaceId]
   )
+  const activeJourneyProgress = useMemo(() => journeyProgress[journeyMode] || {}, [journeyMode, journeyProgress])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -158,6 +175,48 @@ export default function Home() {
   useEffect(() => {
     if (typeof window !== 'undefined') localStorage.setItem('prompt-coach-locale', locale)
   }, [locale])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const raw = localStorage.getItem(JOURNEY_STORAGE_KEY)
+    if (!raw) return
+
+    try {
+      const parsed = JSON.parse(raw) as {
+        mode?: string
+        progress?: Record<string, Record<string, boolean>>
+      }
+
+      if (parsed.mode && isJourneyMode(parsed.mode)) {
+        setJourneyMode(parsed.mode)
+      }
+
+      if (parsed.progress && typeof parsed.progress === 'object') {
+        const next = createEmptyJourneyProgress()
+        for (const mode of Object.keys(next) as JourneyMode[]) {
+          const modeProgress = parsed.progress[mode]
+          if (!modeProgress || typeof modeProgress !== 'object') continue
+          for (const [stepId, done] of Object.entries(modeProgress)) {
+            if (done === true) next[mode][stepId] = true
+          }
+        }
+        setJourneyProgress(next)
+      }
+    } catch {
+      localStorage.removeItem(JOURNEY_STORAGE_KEY)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    localStorage.setItem(
+      JOURNEY_STORAGE_KEY,
+      JSON.stringify({
+        mode: journeyMode,
+        progress: journeyProgress,
+      })
+    )
+  }, [journeyMode, journeyProgress])
 
   useEffect(() => {
     setSelectedModel(getDefaultModel(selectedProvider))
@@ -471,6 +530,27 @@ export default function Home() {
     setStudioValidation({ passed: validation.passed, failures: validation.failures })
   }
 
+  const handleJourneyModeChange = (mode: JourneyMode) => {
+    setJourneyMode(mode)
+  }
+
+  const handleJourneyGoToTab = (tab: GuideTab) => {
+    setActiveTab(tab)
+  }
+
+  const handleJourneyToggleStep = (stepId: string, done: boolean) => {
+    setJourneyProgress(prev => {
+      const modeState = { ...(prev[journeyMode] || {}) }
+      if (done) modeState[stepId] = true
+      else delete modeState[stepId]
+
+      return {
+        ...prev,
+        [journeyMode]: modeState,
+      }
+    })
+  }
+
   if (!isClerkConfigured) {
     return (
       <main className="pt-24 px-6 max-w-3xl mx-auto">
@@ -574,6 +654,18 @@ export default function Home() {
             </button>
           </section>
         )}
+
+        <JourneyChecklist
+          locale={locale}
+          mode={journeyMode}
+          activeTab={activeTab}
+          progress={activeJourneyProgress}
+          onModeChange={handleJourneyModeChange}
+          onGoToTab={handleJourneyGoToTab}
+          onToggleStep={handleJourneyToggleStep}
+        />
+
+        <FeatureGuidePanel tab={activeTab} locale={locale} />
 
         <nav className="hidden md:flex items-center gap-3 flex-wrap">
           {TABS.map(tab => {
