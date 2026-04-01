@@ -109,6 +109,23 @@ Default guardrail values:
 
 If `.vercel/project.json` points to `claude-coach-app`, deployment is blocked.
 
+## CI/CD gate (GitHub Actions)
+
+Workflows included:
+
+- `.github/workflows/ci-gate.yml`
+  - Runs on every PR and push to `main`
+  - Enforces `lint + test + build`
+- `.github/workflows/deploy-production.yml`
+  - Runs on push to `main` (and manual dispatch)
+  - Re-links to Vercel project `prompt-coach-app`
+  - Enforces deploy target lock (`verify:deploy-target`)
+  - Re-runs quality gates before production deploy
+
+Required secret:
+
+- `VERCEL_TOKEN` (repo secret)
+
 ## API surface (v2.1)
 
 - `POST /api/auth/callback`

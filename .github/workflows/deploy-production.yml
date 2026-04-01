@@ -1,0 +1,54 @@
+name: Deploy Production (Safe)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prompt-coach-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  gate-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      EXPECTED_VERCEL_PROJECT: prompt-coach-app
+      EXPECTED_VERCEL_ORG: team_GFXAvxjE1e9EfSruNynbL7RO
+      BLOCKED_VERCEL_PROJECT: claude-coach-app
+      VERCEL_SCOPE: nutnuttys-projects
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Link Vercel project (guard against wrong target)
+        run: npx --yes vercel link --yes --project "${EXPECTED_VERCEL_PROJECT}" --scope "${VERCEL_SCOPE}" --token "${VERCEL_TOKEN}"
+
+      - name: Verify deploy target lock
+        run: npm run verify:deploy-target
+
+      - name: Quality gates
+        run: |
+          npm run lint
+          npm run test
+          npm run build
+
+      - name: Safe production deploy
+        run: npm run deploy:safe:prod
